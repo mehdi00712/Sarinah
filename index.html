@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seven lilies for Sarinah</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Italiana&family=Karla:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    background: radial-gradient(ellipse 75% 60% at 50% 40%, #3b7a69 0%, #1c4c45 45%, #0a2424 100%);
+    color: #fff3e6; font-family: Karla, sans-serif;
+  }
+  .night {
+    position: fixed; inset: 0; opacity: 0; transition: opacity 4.5s;
+    background: linear-gradient(#0c1433 0%, #2b2a5c 45%, #6b3c69 78%, #35203f 100%);
+  }
+  .sky .night { opacity: 1; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .shade {
+    position: fixed; inset: auto 0 0; height: 45vh; pointer-events: none;
+    background: linear-gradient(transparent, #071820e8 85%);
+  }
+  #message {
+    position: fixed; top: max(24px, 4vh); left: 50%; transform: translateX(-50%);
+    width: min(88vw, 40rem); text-align: center; text-wrap: balance;
+    font: 400 clamp(1.45rem, 3.6vh, 2.2rem)/1.25 Italiana, serif;
+    text-shadow: 0 1px 14px #0a2424; pointer-events: none; transition: opacity .4s;
+  }
+  footer, #ask {
+    position: fixed; inset: auto 0 max(18px, 3vh); padding: 0 20px;
+    text-align: center; pointer-events: none;
+  }
+  footer { transition: opacity 1s, visibility 1s; }
+  .sky footer, .sky #message { opacity: 0 !important; visibility: hidden; }
+  h1 { display: flex; justify-content: center; font-weight: 400; }
+  h1 button {
+    font: 400 min(15vw, 19vh)/1.05 Italiana, serif;
+    color: #fff3e6; opacity: .2; background: none; border: 0; padding: 0 .045em;
+    cursor: pointer; pointer-events: auto; transition: opacity 1.4s, color 1.4s, text-shadow 1.4s;
+  }
+  h1 button:hover { opacity: .45; }
+  h1 button[aria-pressed="true"] { opacity: 1; color: #ffd9dc; text-shadow: 0 0 .35em #ff7d9d88; }
+  .pill {
+    margin: 8px 5px 0; padding: 11px 24px; min-height: 46px;
+    font: 500 1rem Karla, sans-serif; color: #fff3e6;
+    background: #ffffff14; border: 1px solid #fff3e659; border-radius: 99px;
+    cursor: pointer; pointer-events: auto; transition: background .3s, transform .3s;
+  }
+  .pill:hover { background: #ffffff2e; }
+  .pill.yes { background: #ffd3dc; border-color: #ffd3dc; color: #5c1230; padding-inline: 44px; }
+  .pill.yes:hover { background: #fff; transform: scale(1.05); }
+  button:focus-visible { outline: 2px solid #ffc46b; outline-offset: 3px; border-radius: 10px; }
+  #ask { animation: arrive 1.6s both; }
+  #ask p {
+    font: 400 clamp(2rem, 6.4vh, 4rem)/1.12 Italiana, serif;
+    max-width: 18em; margin: 0 auto 14px; text-wrap: balance; text-shadow: 0 2px 20px #071820;
+  }
+  @keyframes arrive { from { opacity: 0; transform: translateY(24px); } }
+  @media (prefers-reduced-motion: reduce) { #ask { animation: none; } .night { transition: none; } }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<div class="night"></div>
+<canvas id="garden" aria-label="Seven 3D lilies that open when tapped"></canvas>
+<div class="shade"></div>
+<p id="message" aria-live="polite"></p>
+<footer>
+  <h1 id="name" aria-label="Sarinah"></h1>
+  <button id="all" class="pill">Open them for me</button>
+</footer>
+<section id="ask" hidden>
+  <p id="question" aria-live="polite"></p>
+  <button id="yes" class="pill yes">Yes</button>
+  <button id="talk" class="pill">Can we talk first?</button>
+  <button id="again" class="pill" hidden>See the lilies again</button>
+</section>
+
+<script type="module">
+import * as THREE from 'three';
+
+/* ========== CHANGE THE WORDS HERE ========== */
+const NAME = 'SARINAH';
+const START = 'Seven lilies, one for each letter of your name. Tap a bud to open it.';
+const LINES = [
+  'Sweetest smile I know.',
+  'Always on my mind.',
+  'Really, really easy to talk to.',
+  'I look for you in every room.',
+  'Nobody makes me laugh like you do.',
+  'All my best days have you in them.',
+  'Here with you is my favourite place.'
+];
+const QUESTION = 'Sarinah, will you be my girlfriend?';
+const YES_REPLY = 'You just made me the happiest person in the world.';
+const TALK_REPLY = 'Of course. No rush and no pressure, I just wanted you to know.';
+/* =========================================== */
+
+const $ = id => document.getElementById(id);
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const { lerp, clamp, smoothstep: smooth } = THREE.MathUtils;
+const rand = (a, b) => a + Math.random() * (b - a);
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const UP = V(0, 1, 0), FRONT = V(0, 0, 1);
+const SKY = 18;                       // how far the camera rises
+
+/* ---------- Scene ---------- */
+const canvas = $('garden');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(32, 1, .1, 120);
+const world = new THREE.Group();
+scene.add(world);
+
+scene.add(new THREE.HemisphereLight(0xfff1e6, 0x2c6152, 1.5));
+const sun = new THREE.DirectionalLight(0xffe3c2, 2.6);
+sun.position.set(-5, 9, 10);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: 1, far: 35 });
+sun.shadow.normalBias = .05;
+sun.shadow.radius = 5;
+scene.add(sun);
+const rim = new THREE.DirectionalLight(0xff9fc0, 2);
+rim.position.set(6, 3, -7);
+scene.add(rim);
+
+/* ---------- Painted petals ---------- */
+function paint(w, h, draw) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  draw(c.getContext('2d'));
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+
+function petalMaterial({ edge, mid, rib, throat, spot }) {
+  const W = 256, H = 1024;
+  const map = paint(W, H, g => {
+    const wash = (gradient, stops) => {
+      stops.forEach(([s, col]) => gradient.addColorStop(s, col));
+      g.fillStyle = gradient;
+      g.fillRect(0, 0, W, H);
+    };
+    wash(g.createLinearGradient(0, 0, W, 0),
+      [[0, edge], [.12, edge], [.34, mid], [.5, rib], [.66, mid], [.88, edge], [1, edge]]);
+    wash(g.createLinearGradient(0, 0, 0, H * .45), [[0, edge + 'dd'], [1, edge + '00']]);
+    wash(g.createLinearGradient(0, H, 0, H * .68), [[0, throat], [1, throat + '00']]);
+    g.strokeStyle = rib + '30';
+    g.lineWidth = 1.5;
+    for (let i = -7; i <= 7; i++) {
+      g.beginPath();
+      g.moveTo(W / 2 + i * 9, H);
+      g.quadraticCurveTo(W / 2 + i * 21, H * .5, W / 2 + i * 7, 0);
+      g.stroke();
+    }
+    g.fillStyle = spot;
+    for (let i = 0; i < 95; i++) {
+      const v = rand(.14, .6), s = .4 * (1 - Math.abs(v - .34));
+      g.globalAlpha = rand(.5, .95);
+      g.beginPath();
+      g.ellipse(W * (.5 + rand(-s, s)), H * (1 - v), rand(1.8, 4), rand(4, 9), 0, 0, 7);
+      g.fill();
+    }
+  });
+  return new THREE.MeshPhysicalMaterial({
+    map, emissive: 0xffffff, emissiveMap: map, emissiveIntensity: .16,
+    roughness: .5, sheen: .5, sheenRoughness: .4,
+    sheenColor: new THREE.Color(0xffd5df), side: THREE.DoubleSide
+  });
+}
+const varieties = [
+  petalMaterial({ edge: '#fff0f2', mid: '#f0709b', rib: '#bd1f58', throat: '#b5cf69', spot: '#8f1041' }),
+  petalMaterial({ edge: '#fffdf5', mid: '#fff3da', rib: '#f0cf75', throat: '#a9c65c', spot: '#d99a55' }),
+  petalMaterial({ edge: '#ffe6cf', mid: '#ffa673', rib: '#e8613f', throat: '#d9c653', spot: '#8f2c1d' })
+];
+const plain = (color, roughness = .5) =>
+  new THREE.MeshStandardMaterial({ color, roughness, side: THREE.DoubleSide });
+const green = plain(0x5b9557, .6), filament = plain(0xd9e8a8), pollen = plain(0xa4431b, .9), stigma = plain(0x9a5673);
+
+/* ---------- Petal shape: b = 0 is a bud, b = 1 is open ---------- */
+function petalGeometry(nu = 14, nv = 40) {
+  const geo = new THREE.BufferGeometry(), uv = [], index = [];
+  for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) uv.push(i / nu, j / nv);
+  for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
+    const a = j * (nu + 1) + i, d = a + nu + 1;
+    index.push(a, a + 1, d, a + 1, d + 1, d);
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(uv.length / 2 * 3), 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(index);
+  geo.userData = { nu, nv };
+  return geo;
+}
+
+function shapePetal(geo, b, width, phase = 0, inset = 0) {
+  const { nu, nv } = geo.userData, p = geo.attributes.position, step = 2.2 / nv;
+  let r = .07 + inset, y = 0, n = 0;
+  for (let j = 0; j <= nv; j++) {
+    const v = j / nv;
+    const angle = lerp(.42 - .75 * v, .25 + smooth(v, 0, .5) + 1.35 * v ** 2.5, b);
+    if (j) { r += Math.sin(angle) * step; y += Math.cos(angle) * step; }
+    const profile = Math.max(0, Math.sin(Math.PI * v ** .8)) ** .9;
+    const w = (width * profile + .07 * (1 - v)) * lerp(.55, 1, b);
+    for (let i = 0; i <= nu; i++) {
+      const u = i / nu * 2 - 1;
+      const off = lerp(.6, .22, b) * u * u * w
+        - .035 * Math.exp(-u * u * 30) * profile
+        + Math.sin(v * 21 + phase + u * 1.5) * u * u * .05 * b * profile;
+      p.setXYZ(n++, u * w, y + Math.sin(angle) * off, r - Math.cos(angle) * off);
+    }
+  }
+  p.needsUpdate = true;
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+}
+
+/* ---------- Lilies ---------- */
+const antherGeo = new THREE.CapsuleGeometry(.045, .2, 4, 10);
+const armGeo = new THREE.TubeGeometry(
+  new THREE.QuadraticBezierCurve3(V(0, .05, .03), V(0, .9, .12), V(0, 1.5, .55)), 16, .02, 6);
+
+function makeStamens() {
+  const g = new THREE.Group();
+  for (let k = 0; k < 6; k++) {
+    const arm = new THREE.Group(), anther = new THREE.Mesh(antherGeo, pollen);
+    anther.position.set(0, 1.51, .56);
+    anther.rotation.set(1.2, 0, rand(-.5, .5));
+    arm.add(new THREE.Mesh(armGeo, filament), anther);
+    arm.rotation.y = k * Math.PI / 3 + .25;
+    g.add(arm);
+  }
+  const style = new THREE.Mesh(new THREE.CylinderGeometry(.028, .04, 1.75, 8), filament);
+  style.position.y = .87;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(.08, 12, 10), stigma);
+  head.position.y = 1.77;
+  g.add(style, head);
+  g.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  return g;
+}
+
+const BUD = .3;
+function shapeLily(l) {
+  const t = l.progress, b = t * t * (3 - 2 * t);
+  shapePetal(l.outer, b, .33, l.phase, .03);
+  shapePetal(l.inner, b * .97, .45, l.phase + 2);
+  l.stamens.scale.set(.15 + .85 * b, .65 + .35 * b, .15 + .85 * b);
+  l.flower.rotation.y = l.phase + b * 1.1;
+}
+
+const lilies = [...NAME].map((letter, i) => {
+  const root = new THREE.Group(), flower = new THREE.Group();
+  const inner = petalGeometry(), outer = petalGeometry(), stamens = makeStamens();
+  for (let k = 0; k < 6; k++) {
+    const m = new THREE.Mesh(k % 2 ? inner : outer, varieties[i % 3]);
+    m.rotation.y = k * Math.PI / 3;
+    m.castShadow = m.receiveShadow = true;
+    flower.add(m);
+  }
+  const target = new THREE.Mesh(new THREE.SphereGeometry(1.3, 12, 8));
+  target.position.y = .9;
+  target.visible = false;            // still found by the raycaster
+  target.userData.index = i;
+  flower.add(stamens, target);
+  root.add(flower);
+  world.add(root);
+  const l = { root, flower, inner, outer, stamens, target, letter,
+              progress: BUD, open: false, phase: i * 1.7, stem: null };
+  shapeLily(l);
+  return l;
+});
+
+/* ---------- Layout, stems and leaves ---------- */
+const WIDE = [[-5.4,-.6,0,1],[-3.6,1.3,-.6,.95],[-2.15,-1,.4,1],[0,.8,.9,1.2],[2.15,-1,.4,1],[3.6,1.3,-.6,.95],[5.4,-.6,0,1]];
+const TALL = [[-1.5,3.3,-.3,.82],[1.5,2.6,0,.85],[-1.75,.8,.2,.85],[.45,.25,.9,1],[1.75,-1.7,.2,.85],[-1.3,-1.8,.4,.88],[.35,-3.7,.6,.88]];
+const leafGeo = petalGeometry();
+shapePetal(leafGeo, .42, .19);
+let mode = '', lookY = 0, distance = 16;
+
+function layout(next) {
+  if (next === mode) return;
+  mode = next;
+  lilies.forEach((l, i) => {
+    const [x, y, z, s] = (mode === 'wide' ? WIDE : TALL)[i % 7];
+    const dir = V(x * .09, .55, .85).normalize();
+    l.root.position.set(x, y, z);
+    l.root.scale.setScalar(s);
+    l.base = new THREE.Quaternion().setFromUnitVectors(UP, dir);
+    l.root.quaternion.copy(l.base);
+    if (l.stem) { world.remove(l.stem); l.stem.children[0].geometry.dispose(); }
+    l.stem = new THREE.Group();
+    const p = l.root.position;
+    const curve = new THREE.CubicBezierCurve3(
+      p.clone().addScaledVector(dir, .06), p.clone().addScaledVector(dir, -1.5),
+      V(x * .55, y - 3.5, -1.6), V(x * .2, -12, -1.4));
+    l.stem.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 50, .065, 8), green));
+    for (let k = 0; k < 6; k++) {
+      const leaf = new THREE.Mesh(leafGeo, green);
+      leaf.position.copy(curve.getPoint(.24 + k * .11));
+      leaf.rotation.y = k * 2.4 + i;
+      leaf.scale.setScalar(rand(.65, .95));
+      l.stem.add(leaf);
+    }
+    l.stem.children.forEach(m => { m.receiveShadow = true; });
+    world.add(l.stem);
+  });
+}
+
+function resize() {
+  const aspect = innerWidth / innerHeight, wide = aspect > 1;
+  renderer.setSize(innerWidth, innerHeight, false);
+  layout(wide ? 'wide' : 'tall');
+  lookY = wide ? -.65 : -1.5;
+  distance = Math.max(wide ? 4.7 : 7.5, (wide ? 7.5 : 3.5) / aspect) / Math.tan(THREE.MathUtils.degToRad(16));
+  camera.aspect = aspect;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+
+/* ---------- Moon and stars ---------- */
+const glowMap = paint(128, 128, g => {
+  const r = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  r.addColorStop(0, '#fff'); r.addColorStop(.25, '#ffffff99'); r.addColorStop(1, '#ffffff00');
+  g.fillStyle = r;
+  g.fillRect(0, 0, 128, 128);
+});
+const moonMap = paint(512, 512, g => {
+  const r = g.createRadialGradient(200, 180, 30, 256, 256, 260);
+  r.addColorStop(0, '#fffaf0'); r.addColorStop(.7, '#ffe6cf'); r.addColorStop(1, '#eeb9b4');
+  g.fillStyle = r;
+  g.fillRect(0, 0, 512, 512);
+  g.fillStyle = '#c98f96';
+  for (let i = 0; i < 38; i++) {
+    g.globalAlpha = rand(.04, .13);
+    g.beginPath();
+    g.arc(rand(30, 480), rand(30, 480), rand(8, 58), 0, 7);
+    g.fill();
+  }
+});
+const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: glowMap, color: 0xffa9b8, transparent: true, opacity: .55, depthWrite: false }));
+halo.scale.setScalar(23);
+halo.position.set(0, SKY + 1.8, -9.5);
+const moon = new THREE.Mesh(new THREE.CircleGeometry(5, 80),
+  new THREE.MeshBasicMaterial({ map: moonMap, toneMapped: false }));
+moon.position.set(0, SKY + 1.8, -9);
+world.add(halo, moon);
+
+const starAt = [];
+for (let i = 0; i < 650; i++) starAt.push(rand(-24, 24), rand(SKY - 8, SKY + 16), rand(-18, -11));
+const starGeo = new THREE.BufferGeometry();
+starGeo.setAttribute('position', new THREE.Float32BufferAttribute(starAt, 3));
+const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({
+  size: .22, map: glowMap, color: 0xfff0dc, transparent: true, depthWrite: false }));
+world.add(stars);
+
+/* ---------- Butterflies ---------- */
+const wing = new THREE.Shape();
+wing.moveTo(0, .05);
+wing.bezierCurveTo(.15, .5, .6, .75, .72, .5);
+wing.bezierCurveTo(.78, .25, .5, .08, .32, .02);
+wing.bezierCurveTo(.62, -.1, .55, -.5, .3, -.5);
+wing.bezierCurveTo(.12, -.48, .05, -.2, 0, -.05);
+const wingGeo = new THREE.ShapeGeometry(wing, 14);
+const butterflies = [0xffc1d2, 0xffe2a8, 0xffffff, 0xffb08a, 0xe7c6ff].map((color, i) => {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: .35, side: THREE.DoubleSide });
+  const right = new THREE.Mesh(wingGeo, mat), left = new THREE.Group();
+  left.add(new THREE.Mesh(wingGeo, mat));
+  left.children[0].scale.x = -1;
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(.025, .4, 4, 8), plain(0x4a2b35));
+  g.add(right, left, body);
+  g.scale.setScalar(rand(.45, .7));
+  world.add(g);
+  return { g, right, left, a: i * 1.26, speed: rand(.22, .34) };
+});
+
+/* ---------- Glowing pollen ---------- */
+const COUNT = 420, DRIFT = 110;
+const pPos = new Float32Array(COUNT * 3), pCol = new Float32Array(COUNT * 3);
+const bits = Array.from({ length: COUNT }, (_, i) => {
+  if (i < DRIFT) pPos.set([rand(-8, 8), rand(-7, 7), rand(-3, 3)], i * 3);
+  return { v: V(0, 0, 0), life: 0, phase: rand(0, 9) };
+});
+const pGeo = new THREE.BufferGeometry();
+pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+pGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
+const points = new THREE.Points(pGeo, new THREE.PointsMaterial({
+  size: .18, map: glowMap, vertexColors: true, transparent: true,
+  depthWrite: false, blending: THREE.AdditiveBlending }));
+points.frustumCulled = false;
+world.add(points);
+
+let cursor = DRIFT;
+function burst(from, dir, count, spread) {
+  if (calm) return;
+  for (let k = 0; k < count; k++) {
+    pPos.set(from.toArray(), cursor * 3);
+    bits[cursor].v.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(spread)
+      .addScaledVector(dir, rand(.3, 1.6));
+    bits[cursor].life = rand(.6, 1);
+    if (++cursor >= COUNT) cursor = DRIFT;
+  }
+}
+
+/* ---------- Heart made of petals ---------- */
+const flyGeo = petalGeometry(4, 8);
+shapePetal(flyGeo, .5, .62);
+flyGeo.translate(0, -.9, -.6);
+const flyMat = new THREE.MeshStandardMaterial({
+  roughness: .5, emissive: 0xff5c88, emissiveIntensity: .16, side: THREE.DoubleSide });
+const tints = ['#ff5f8f', '#ff8fb0', '#e0316b', '#ffc4d2', '#fff0ea'].map(c => new THREE.Color(c));
+function petalSwarm(count) {
+  const m = new THREE.InstancedMesh(flyGeo, flyMat, count);
+  for (let i = 0; i < count; i++) m.setColorAt(i, tints[Math.floor(rand(0, tints.length))]);
+  m.frustumCulled = false;
+  m.visible = false;
+  world.add(m);
+  return m;
+}
+
+const HEART = 620, heart = petalSwarm(HEART);
+function heartPoint() {
+  for (;;) {
+    const x = rand(-1.2, 1.2), y = rand(-1.1, 1.3), z = rand(-.75, .75);
+    const f = (x * x + 2.25 * z * z + y * y - 1) ** 3 - x * x * y ** 3 - .1125 * z * z * y ** 3;
+    if (f < 0 && f > -.06) return V(x, y, z);
+  }
+}
+const petals = Array.from({ length: HEART }, (_, i) => {
+  const at = heartPoint();
+  const q = new THREE.Quaternion().setFromUnitVectors(FRONT, V(at.x * .7, at.y * .6, at.z * 2.5).normalize());
+  q.multiply(new THREE.Quaternion().setFromAxisAngle(FRONT, rand(-.7, .7)));
+  return { at, q, lily: i % lilies.length, delay: rand(0, 1.8), turn: rand(4, 8), size: rand(.17, .27) };
+});
+
+/* ---------- Petal rain after "yes" ---------- */
+const RAIN = 90, rain = petalSwarm(RAIN);
+const drops = Array.from({ length: RAIN }, () => ({
+  x: rand(-1, 1), y: rand(0, 1), z: rand(-3, 4), speed: rand(.05, .1),
+  spin: rand(.4, 1.3), phase: rand(0, 7), size: rand(.12, .24) }));
+
+/* ---------- Story ---------- */
+let sky = false, rise = 0, heartTime = 0, yesTime = -1, timers = [], fade = 0;
+const later = (fn, ms) => timers.push(setTimeout(fn, ms));
+function stopTimers() { timers.forEach(clearTimeout); timers = []; }
+
+function say(text) {
+  clearTimeout(fade);
+  $('message').style.opacity = 0;
+  fade = setTimeout(() => { $('message').textContent = text; $('message').style.opacity = 1; }, 400);
+}
+
+const letters = lilies.map((l, i) => {
+  const b = document.createElement('button');
+  b.textContent = l.letter;
+  b.setAttribute('aria-label', `Lily ${i + 1}, letter ${l.letter}`);
+  b.setAttribute('aria-pressed', 'false');
+  b.onclick = () => tap(i);
+  $('name').append(b);
+  return b;
+});
+
+function openLily(i) {
+  const l = lilies[i];
+  if (l.open || sky) return;
+  l.open = true;
+  letters[i].setAttribute('aria-pressed', 'true');
+  say(LINES[i] || '');
+  const dir = UP.clone().applyQuaternion(l.base);
+  setTimeout(() => burst(l.root.position.clone().addScaledVector(dir, 1.3), dir, 44, .9), 1000);
+  if (lilies.every(q => q.open)) { stopTimers(); later(goToSky, 4200); }
+}
+function tap(i) {
+  if (!lilies.every(q => q.open)) stopTimers();
+  openLily(i);
+}
+$('all').onclick = () => {
+  if (lilies.every(q => q.open)) return;
+  stopTimers();
+  lilies.filter(l => !l.open).forEach((l, k) => later(() => openLily(lilies.indexOf(l)), k * 2100));
+};
+
+function goToSky() {
+  sky = true;
+  heartTime = 0;
+  heart.visible = true;
+  document.body.classList.add('sky');
+  later(() => {
+    $('question').textContent = QUESTION;
+    $('yes').hidden = $('talk').hidden = false;
+    $('again').hidden = true;
+    $('ask').hidden = false;
+  }, calm ? 600 : 6200);
+}
+function answer(text) {
+  $('question').textContent = text;
+  $('yes').hidden = $('talk').hidden = true;
+  $('again').hidden = false;
+}
+$('yes').onclick = () => {
+  answer(YES_REPLY);
+  if (calm) return;
+  yesTime = 0;
+  rain.visible = true;
+  burst(V(0, SKY + 1, 1), UP, 300, 5);
+};
+$('talk').onclick = () => answer(TALK_REPLY);
+$('again').onclick = () => {
+  stopTimers();
+  sky = false;
+  yesTime = -1;
+  heart.visible = rain.visible = false;
+  $('ask').hidden = true;
+  document.body.classList.remove('sky');
+  lilies.forEach((l, i) => { l.open = false; letters[i].setAttribute('aria-pressed', 'false'); });
+  say(START);
+};
+say(START);
+
+/* ---------- Pointer ---------- */
+const ray = new THREE.Raycaster(), mouse = new THREE.Vector2(), aim = new THREE.Vector2();
+function pick(e) {
+  if (sky) return -1;
+  mouse.set(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2);
+  ray.setFromCamera(mouse, camera);
+  const hit = ray.intersectObjects(lilies.map(l => l.target), false)[0];
+  return hit ? hit.object.userData.index : -1;
+}
+addEventListener('pointermove', e => {
+  aim.set(e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1);
+});
+canvas.addEventListener('pointermove', e => { canvas.style.cursor = pick(e) >= 0 ? 'pointer' : 'default'; });
+canvas.addEventListener('click', e => { const i = pick(e); if (i >= 0) tap(i); });
+
+/* ---------- Animation loop ---------- */
+const clock = new THREE.Clock(), dummy = new THREE.Object3D();
+const swayE = new THREE.Euler(), swayQ = new THREE.Quaternion(), heartQ = new THREE.Quaternion();
+const goal = V(0, 0, 0);
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), .05), time = clock.elapsedTime;
+
+  // Camera: glide in, then rise to the moon
+  rise = calm ? +sky : clamp(rise + (sky ? dt : -dt) / 5, 0, 1);
+  const lift = rise * rise * (3 - 2 * rise) * SKY;
+  const glide = calm ? 0 : (1 - Math.min(time / 3.5, 1)) ** 3;
+  camera.position.set(0, lookY + lift + .6 + glide * 2, distance * (1 + glide * .5));
+  camera.lookAt(0, lookY + lift, 0);
+
+  for (const l of lilies) {
+    const to = l.open ? 1 : BUD;
+    if (l.progress !== to) {
+      const step = dt / (calm ? .4 : 3);
+      l.progress = l.open ? Math.min(to, l.progress + step) : Math.max(to, l.progress - step);
+      shapeLily(l);
+    }
+    if (!calm) {
+      swayE.set(Math.sin(time * .8 + l.phase) * .045, 0, Math.sin(time * .6 + l.phase * 1.3) * .06);
+      l.root.quaternion.copy(l.base).multiply(swayQ.setFromEuler(swayE));
+    }
+  }
+
+  if (!calm) {
+    const ease = 1 - Math.exp(-dt * 2.5);
+    world.rotation.y += (aim.x * .2 - world.rotation.y) * ease;
+    world.rotation.x += (aim.y * .07 * (1 - rise) - world.rotation.x) * ease;
+    stars.material.opacity = .8 + .2 * Math.sin(time * 1.7);
+  }
+
+  // Butterflies follow the camera up
+  const reach = mode === 'wide' ? 6 : 2.7;
+  for (const f of butterflies) {
+    const t = (calm ? 0 : time * f.speed) + f.a;
+    f.g.position.set(Math.sin(t * 1.3 + f.a) * reach, lift + 1 + Math.sin(t * 2.1) * 2.3, 2 + Math.cos(t * 1.7) * 1.2);
+    f.g.rotation.set(-.6, 0, -Math.cos(t * 1.3 + f.a) * .9);
+    const flap = calm ? .5 : .2 + Math.abs(Math.sin(time * 7 + f.a * 3)) * 1.05;
+    f.right.rotation.y = -flap;
+    f.left.rotation.y = flap;
+  }
+
+  // Pollen
+  for (let i = 0; i < COUNT; i++) {
+    const q = bits[i], k = i * 3;
+    let glow;
+    if (i < DRIFT) {
+      if (!calm) {
+        pPos[k] += Math.sin(time * .5 + q.phase) * dt * .15;
+        pPos[k + 1] += dt * .12;
+        if (pPos[k + 1] > 7) pPos[k + 1] = -7;
+      }
+      glow = .25 + .25 * Math.sin(time * 1.4 + q.phase * 3);
+    } else {
+      q.life = Math.max(0, q.life - dt * .34);
+      q.v.multiplyScalar(1 - dt * .9);
+      pPos[k] += q.v.x * dt; pPos[k + 1] += q.v.y * dt; pPos[k + 2] += q.v.z * dt;
+      glow = q.life;
+    }
+    pCol[k] = glow; pCol[k + 1] = glow * .76; pCol[k + 2] = glow * .45;
+  }
+  pGeo.attributes.position.needsUpdate = pGeo.attributes.color.needsUpdate = true;
+
+  // Petals fly up, form the heart, and burst open on "yes"
+  if (heart.visible) {
+    heartTime += dt;
+    if (yesTime >= 0) yesTime += dt;
+    const blast = yesTime >= 0 && yesTime < 3.6 ? Math.sin(Math.PI * (yesTime / 3.6) ** .6) * 1.5 : 0;
+    const beat = calm ? 0 : Math.max(0, Math.sin(time * 3.4)) ** 6 * .06;
+    const size = (mode === 'wide' ? 2.05 : 2.3) * (1 + beat + blast);
+    heartQ.setFromAxisAngle(UP, calm ? .2 : Math.sin(time * .55) * .5);
+    petals.forEach((p, i) => {
+      const t = calm ? 1 : clamp((heartTime - p.delay) / 4, 0, 1), e = t * t * (3 - 2 * t);
+      goal.copy(p.at).multiplyScalar(size).applyQuaternion(heartQ);
+      goal.y += SKY + 1;
+      dummy.position.lerpVectors(lilies[p.lily].root.position, goal, e);
+      const swirl = Math.sin(Math.PI * e) * 1.8, angle = e * p.turn + p.lily;
+      dummy.position.x += Math.cos(angle) * swirl;
+      dummy.position.z += Math.sin(angle) * swirl;
+      dummy.quaternion.copy(heartQ).multiply(p.q);
+      dummy.rotateX((1 - e) * 9 + blast * 3);
+      dummy.scale.setScalar(p.size * Math.min(1, t * 6) + .0001);
+      dummy.updateMatrix();
+      heart.setMatrixAt(i, dummy.matrix);
+    });
+    heart.instanceMatrix.needsUpdate = true;
+  }
+
+  if (rain.visible) {
+    const w = mode === 'wide' ? 8 : 3.8, h = mode === 'wide' ? 13 : 20;
+    drops.forEach((d, i) => {
+      d.y -= d.speed * dt;
+      if (d.y < 0) d.y += 1;
+      dummy.position.set(d.x * w + Math.sin(time * .8 + d.phase) * .6, SKY + lookY + (d.y - .5) * h, d.z);
+      dummy.rotation.set(time * d.spin + d.phase, time * d.spin * .6, Math.sin(time + d.phase));
+      dummy.scale.setScalar(d.size * Math.min(1, yesTime));
+      dummy.updateMatrix();
+      rain.setMatrixAt(i, dummy.matrix);
+    });
+    rain.instanceMatrix.needsUpdate = true;
+  }
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
